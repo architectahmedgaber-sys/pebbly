@@ -1,0 +1,602 @@
+diff --git a/i18n/en/LC_MESSAGES/pebbly-ui.po b/i18n/en/LC_MESSAGES/pebbly-ui.po
+index 702eba9..7f49054 100644
+--- a/i18n/en/LC_MESSAGES/pebbly-ui.po
++++ b/i18n/en/LC_MESSAGES/pebbly-ui.po
+@@ -3839,0 +3840,44 @@ msgstr "Click the cover or name"
++
++#: ui/pages.slint
++msgid "Yerleşim"
++msgstr "Placement"
++
++#: ui/pages.slint
++msgid "Pili tutup istediğin yere sürükle"
++msgstr "Drag the pill anywhere you like"
++
++#: ui/pages.slint
++msgid "Ekranın seçtiğin köşesinde sabit"
++msgstr "Fixed in the screen corner you pick"
++
++#: ui/pages.slint
++msgid "Görev çubuğunun içinde"
++msgstr "Inside the taskbar"
++
++#: ui/pages.slint
++msgid "Görev çubuğu"
++msgstr "Taskbar"
++
++#: ui/pages.slint
++msgid "Köşe"
++msgstr "Corner"
++
++#: ui/pages.slint
++msgid "Serbest"
++msgstr "Floating"
++
++#: ui/pages.slint
++msgid "Sol üst"
++msgstr "Top left"
++
++#: ui/pages.slint
++msgid "Sağ üst"
++msgstr "Top right"
++
++#: ui/pages.slint
++msgid "Sol alt"
++msgstr "Bottom left"
++
++#: ui/pages.slint
++msgid "Sağ alt"
++msgstr "Bottom right"
+diff --git a/src/app.rs b/src/app.rs
+index b83e34f..b5ee471 100644
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -73 +73 @@ use crate::activities::media::app_accent;
+-use crate::settings::{self, CardSize, PillSize, Settings, TrayClick};
++use crate::settings::{self, CardSize, PillMode, PillSize, Settings, TrayClick};
+@@ -105 +105 @@ use crate::render::gfx::{is_device_lost, Gfx};
+-use crate::render::layout::{card_rect, fit_pill, frame_x, lerp_rect, pill_fit, pill_rect, RectPx, Scale, TaskbarInfo};
++use crate::render::layout::{card_rect, fit_pill, float_permille, frame_x, free_bar, free_rect, lerp_rect, pill_fit, pill_rect, RectPx, Scale, TaskbarInfo};
+@@ -510,0 +511,2 @@ fn needs_rebuild(old: &Settings, new: &Settings) -> bool {
++        || old.pill_mode != new.pill_mode
++        || old.pill_corner != new.pill_corner
+@@ -569,0 +572,2 @@ struct Ui {
++    /// The taskbar of the pill's screen: where the pill lives in taskbar mode, and for a free
++    /// pill (corner or floating) only the screen's DPI and work area come from it.
+@@ -570,0 +575,4 @@ struct Ui {
++    /// A free pill: its own topmost window, `info` a stand-in strip (see [`App::bar_info`]).
++    free: bool,
++    /// The screen's work area, where a free pill stays.
++    work: RectPx,
+@@ -596 +603,0 @@ impl Ui {
+-        let info = taskbar::taskbar_info(bar)?;
+@@ -599,2 +606,7 @@ impl Ui {
+-        // A low taskbar (Windows 10's, lower still with small buttons) takes a smaller pill.
+-        let pill_scale = Scale(scale.0 * pill_fit(info.rect.h, PILL_H_DIP, &scale, pill_size_factor(s.pill_size)));
++        let free = s.pill_mode != PillMode::Taskbar;
++        let work = taskbar::work_area(bar).unwrap_or_else(|| taskbar::window_rect(bar).unwrap_or(RectPx { x: 0, y: 0, w: 1920, h: 1040 }));
++        let mut info = taskbar::taskbar_info(bar)?;
++        // A low taskbar (Windows 10's, lower still with small buttons) takes a smaller pill; a
++        // free pill has all the room it wants.
++        let bar_h = if free { i32::MAX / 4 } else { info.rect.h };
++        let pill_scale = Scale(scale.0 * pill_fit(bar_h, PILL_H_DIP, &scale, pill_size_factor(s.pill_size)));
+@@ -603,3 +615,10 @@ impl Ui {
+-        let pill_r = App::pill_home(&info, &pill_scale, placeholder.width_dip());
+-        let lane = RectPx { x: info.rect.x, w: info.rect.w, ..pill_r };
+-        let pill_window = PillWindow::create(gfx, bar, lane, layout_for(&placeholder, &pill_scale).frame_w)?;
++        let pill_r = if free {
++            App::free_home(work, &pill_scale, placeholder.width_dip(), (s.float_x, s.float_y))
++        } else {
++            App::pill_home(&info, &pill_scale, placeholder.width_dip())
++        };
++        if free {
++            info = free_bar(work, pill_r);
++        }
++        let lane = if free { RectPx { x: work.x, w: work.w, ..pill_r } } else { RectPx { x: info.rect.x, w: info.rect.w, ..pill_r } };
++        let pill_window = PillWindow::create(gfx, if free { None } else { Some(bar) }, lane, layout_for(&placeholder, &pill_scale).frame_w)?;
+@@ -619,0 +639,2 @@ impl Ui {
++            free,
++            work,
+@@ -639,2 +660,5 @@ impl Ui {
+-        taskbar::find_taskbar_for(&self.screen) == Some(self.bar)
+-            && taskbar::taskbar_info(self.bar).is_ok_and(|i| {
++        // A free pill doesn't care where the taskbar is, only where the room is.
++        let geometry = if self.free {
++            taskbar::work_area(self.bar) == Some(self.work)
++        } else {
++            taskbar::taskbar_info(self.bar).is_ok_and(|i| {
+@@ -643 +667,2 @@ impl Ui {
+-            && Scale::from_dpi(unsafe { GetDpiForWindow(self.bar) }) == self.scale
++        };
++        taskbar::find_taskbar_for(&self.screen) == Some(self.bar) && geometry && Scale::from_dpi(unsafe { GetDpiForWindow(self.bar) }) == self.scale
+@@ -859,0 +885,4 @@ pub struct App {
++    /// A floating pill being dragged: the mouse and the pill's rect when it began.
++    pill_move: Option<((i32, i32), RectPx)>,
++    /// Where the dragged pill is now (thousandths, as `float_x` / `float_y`), until it is dropped.
++    float_drag: Option<(i32, i32)>,
+@@ -1102,0 +1132,2 @@ impl App {
++            pill_move: None,
++            float_drag: None,
+@@ -1300,0 +1332,33 @@ impl App {
++    /// A free pill's rect at `width_dip` (the corner, or the floating place `pos`).
++    fn free_home(work: RectPx, s: &Scale, width_dip: f32, pos: (i32, i32)) -> RectPx {
++        let set = settings::current();
++        free_rect(work, set.pill_mode, set.pill_corner, pos.0, pos.1, width_dip, PILL_H_DIP, s)
++    }
++
++    /// Where a floating pill is: the drag's place while it goes on, else the setting's.
++    fn float_pos(&self) -> (i32, i32) {
++        self.float_drag.unwrap_or_else(|| {
++            let s = settings::current();
++            (s.float_x, s.float_y)
++        })
++    }
++
++    /// Where a pill `width_dip` wide sits with nothing in its way, taskbar or free.
++    fn home_at(&self, width_dip: f32) -> RectPx {
++        if self.ui.free {
++            Self::free_home(self.ui.work, &self.ui.pill_scale, width_dip, self.float_pos())
++        } else {
++            Self::pill_home(&self.ui.info, &self.ui.pill_scale, width_dip)
++        }
++    }
++
++    /// What stands for the taskbar in the layout: the taskbar's own info, or for a free pill the
++    /// strip across the screen at the pill's height (which moves as the pill does).
++    fn bar_info(&self) -> TaskbarInfo {
++        if self.ui.free {
++            free_bar(self.ui.work, self.home_at(PILL_H_DIP))
++        } else {
++            self.ui.info
++        }
++    }
++
+@@ -1306,2 +1370,2 @@ impl App {
+-        let home = Self::pill_home(&self.ui.info, s, width_dip);
+-        let circle = Self::pill_home(&self.ui.info, s, PILL_H_DIP);
++        let home = self.home_at(width_dip);
++        let circle = self.home_at(PILL_H_DIP);
+@@ -1310 +1374,30 @@ impl App {
+-        fit_pill(home, circle, tail, self.ui.scale.px(ITEM_GAP_DIP) as i32, &self.ui.info, &self.taskbar_items)
++        // A free pill has no buttons or tray to keep off.
++        let taken: &[(i32, i32)] = if self.ui.free { &[] } else { &self.taskbar_items };
++        fit_pill(home, circle, tail, self.ui.scale.px(ITEM_GAP_DIP) as i32, &self.bar_info(), taken)
++    }
++
++    /// Shelf and capture pills start a file drag when pressed and moved: they don't move.
++    fn kind_is_file_drag(&self, kind: ActivityKind) -> bool {
++        matches!(kind, ActivityKind::Shelf | ActivityKind::Capture)
++    }
++
++    /// The dragged pill follows the mouse (`x`, `y`: screen pixels) within the work area.
++    fn move_pill(&mut self, x: i32, y: i32) -> Result<()> {
++        let Some(((sx, sy), from)) = self.pill_move else { return Ok(()) };
++        let (nx, ny) = (from.x + x - sx, from.y + y - sy);
++        self.float_drag = Some(float_permille(self.ui.work, nx, ny, from.w, from.h, &self.ui.pill_scale));
++        let pill = self.pill_screen();
++        self.ui.pill_window.place(pill, self.ui.pill_layout.frame_w, self.ui.pill_layout.radius, false)
++    }
++
++    /// The pill was dropped: its place is kept in the settings.
++    fn drop_pill(&mut self) -> Result<()> {
++        self.pill_move = None;
++        let Some((x, y)) = self.float_drag else { return Ok(()) };
++        let s = settings::with_float_pos(settings::try_load(), &settings::current(), x, y);
++        if let Err(e) = settings::save(&s) {
++            log(&format!("settings save: {e:?}"));
++        }
++        settings::install(s);
++        self.float_drag = None;
++        self.refresh()
+@@ -1316 +1409 @@ impl App {
+-        if self.card_state != CardState::Closed {
++        if self.card_state != CardState::Closed || self.ui.free {
+@@ -1341 +1434,7 @@ impl App {
+-        let top = tallest.y - s.px(SHADOW_BLUR_DIP) as i32;
++        let shadow = s.px(SHADOW_BLUR_DIP) as i32;
++        if info.down {
++            // Below the pill: from the pill's top to the bottom of the tallest card's shadow.
++            let bottom = tallest.bottom() + shadow;
++            return RectPx { x: frame_x(info, cx, w), y: info.rect.y, w, h: bottom - info.rect.y };
++        }
++        let top = tallest.y - shadow;
+@@ -1347 +1446 @@ impl App {
+-        self.pill_at(width).map_or_else(|| Self::pill_home(&self.ui.info, &self.ui.pill_scale, width), |(r, _)| r)
++        self.pill_at(width).map_or_else(|| self.home_at(width), |(r, _)| r)
+@@ -2461 +2560 @@ impl App {
+-                let (pill, compact) = self.pill_at(front.width_dip()).unwrap_or_else(|| (Self::pill_home(&self.ui.info, &self.ui.pill_scale, front.width_dip()), false));
++                let (pill, compact) = self.pill_at(front.width_dip()).unwrap_or_else(|| (self.home_at(front.width_dip()), false));
+@@ -2476,0 +2576,4 @@ impl App {
++                // A floating pill can be dragged by the mouse, unless the press is a file drag.
++                crate::platform::windows::set_pill_movable(
++                    self.ui.free && settings::current().pill_mode == PillMode::Floating && !matches!(self.stack.first().map(|k| self.kind_is_file_drag(*k)), Some(true)),
++                );
+@@ -3928 +4031 @@ impl App {
+-        let to = card_rect(&self.ui.info, centre, wd, hd, CARD_GAP_DIP, &s);
++        let to = card_rect(&self.bar_info(), centre, wd, hd, CARD_GAP_DIP, &s);
+@@ -3959 +4062 @@ impl App {
+-            let to = card_rect(&self.ui.info, centre, wd, hd, CARD_GAP_DIP, &s);
++            let to = card_rect(&self.bar_info(), centre, wd, hd, CARD_GAP_DIP, &s);
+@@ -4047 +4150 @@ impl App {
+-        let frame = Self::card_frame(&self.ui.info, &s, pill);
++        let frame = Self::card_frame(&self.bar_info(), &s, pill);
+@@ -4054 +4157 @@ impl App {
+-        let to = card_rect(&self.ui.info, pill.x + pill.w / 2, wd, hd, CARD_GAP_DIP, &s);
++        let to = card_rect(&self.bar_info(), pill.x + pill.w / 2, wd, hd, CARD_GAP_DIP, &s);
+@@ -4385,0 +4489,8 @@ impl App {
++            UiEvent::Pill(PillEvent::MoveStart { x, y }) => {
++                // The card goes away at once: it grew from where the pill was.
++                self.hide_card_now()?;
++                self.pill_move = Some(((x, y), self.pill_screen()));
++                Ok(())
++            }
++            UiEvent::Pill(PillEvent::MoveTo { x, y }) => self.move_pill(x, y),
++            UiEvent::Pill(PillEvent::MoveEnd) => self.drop_pill(),
+diff --git a/src/bin/glidesheet.rs b/src/bin/glidesheet.rs
+index c5ea9d1..2de55c3 100644
+--- a/src/bin/glidesheet.rs
++++ b/src/bin/glidesheet.rs
+@@ -204 +204 @@ fn main() -> Result<()> {
+-    let info = TaskbarInfo { rect: bar_r, align: TaskbarAlign::Left, widgets: false, bottom: true };
++    let info = TaskbarInfo { rect: bar_r, align: TaskbarAlign::Left, widgets: false, bottom: true, down: false };
+@@ -243 +243 @@ fn main() -> Result<()> {
+-    let window = PillWindow::create(&g, bar, lane, layout_for(&timer, &ps).frame_w)?;
++    let window = PillWindow::create(&g, Some(bar), lane, layout_for(&timer, &ps).frame_w)?;
+diff --git a/src/bin/pebbly-settings.rs b/src/bin/pebbly-settings.rs
+index 73d337a..f09e147 100644
+--- a/src/bin/pebbly-settings.rs
++++ b/src/bin/pebbly-settings.rs
+@@ -18 +18 @@ use pebbly::settings::{
+-    self, AnimationSpeed, CardSize, FollowedTeam, Hotkey, Marquee, PillAnchor, PillButtons, PillSize, QuestionHotkey, Settings, Theme as Look, TrayClick, WeatherCity,
++    self, AnimationSpeed, CardSize, FollowedTeam, Hotkey, Marquee, PillAnchor, PillButtons, PillCorner, PillMode, PillSize, QuestionHotkey, Settings, Theme as Look, TrayClick, WeatherCity,
+@@ -416,0 +417,6 @@ const CLOCKS: [ClockPick; 3] = [ClockPick::Auto, ClockPick::H24, ClockPick::H12]
++/// The Yerleşim choice's order.
++const MODES: [PillMode; 3] = [PillMode::Taskbar, PillMode::Corner, PillMode::Floating];
++
++/// The Köşe choice's order.
++const CORNERS: [PillCorner; 4] = [PillCorner::TopLeft, PillCorner::TopRight, PillCorner::BottomLeft, PillCorner::BottomRight];
++
+@@ -433,0 +440,2 @@ fn fill(ui: &SettingsWindow, s: &Settings, live_apps: &[String]) {
++    st.set_pill_mode(index_of(&MODES, &s.pill_mode, 0));
++    st.set_pill_corner(index_of(&CORNERS, &s.pill_corner, 3));
+@@ -563,0 +572,2 @@ fn read(ui: &SettingsWindow, base: &Settings) -> Settings {
++        pill_mode: pick(&MODES, st.get_pill_mode(), PillMode::Taskbar),
++        pill_corner: pick(&CORNERS, st.get_pill_corner(), PillCorner::BottomRight),
+diff --git a/src/platform/taskbar.rs b/src/platform/taskbar.rs
+index 297f050..4caf1af 100644
+--- a/src/platform/taskbar.rs
++++ b/src/platform/taskbar.rs
+@@ -103,0 +104,6 @@ fn monitor_rect(hwnd: HWND) -> Option<RectPx> {
++/// The work area (the screen less the taskbar and other docked bars) of the monitor `hwnd` is on.
++pub fn work_area(hwnd: HWND) -> Option<RectPx> {
++    let r = monitor_info(hwnd)?.monitorInfo.rcWork;
++    Some(RectPx { x: r.left, y: r.top, w: r.right - r.left, h: r.bottom - r.top })
++}
++
+@@ -148 +154 @@ pub fn taskbar_info(bar: HWND) -> Result<TaskbarInfo> {
+-        return Ok(TaskbarInfo { rect, align, widgets, bottom: edge().is_none_or(|e| e == ABE_BOTTOM) });
++        return Ok(TaskbarInfo { rect, align, widgets, bottom: edge().is_none_or(|e| e == ABE_BOTTOM), down: false });
+@@ -151 +157 @@ pub fn taskbar_info(bar: HWND) -> Result<TaskbarInfo> {
+-    Ok(TaskbarInfo { rect, align, widgets: false, bottom })
++    Ok(TaskbarInfo { rect, align, widgets: false, bottom, down: false })
+diff --git a/src/platform/windows.rs b/src/platform/windows.rs
+index 29be5c8..217abd0 100644
+--- a/src/platform/windows.rs
++++ b/src/platform/windows.rs
+@@ -35,0 +36,6 @@ pub enum PillEvent {
++    /// A floating pill is being dragged: the mouse (screen pixels) when the drag began, ...
++    MoveStart { x: i32, y: i32 },
++    /// ... where it is now, ...
++    MoveTo { x: i32, y: i32 },
++    /// ... and the button went up (no click follows).
++    MoveEnd,
+@@ -266,0 +273,5 @@ thread_local! {
++    /// The pill can be dragged around the screen (floating mode, and the front isn't a file
++    /// drag): a press that moves past the drag distance moves the pill instead.
++    static PILL_MOVABLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
++    /// A pill drag is going on.
++    static PILL_MOVING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+@@ -355,0 +367,3 @@ extern "system" fn pill_input_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
++            if PILL_MOVING.with(|m| m.replace(false)) {
++                return pill(PillEvent::MoveEnd);
++            }
+@@ -366,0 +381,6 @@ extern "system" fn pill_input_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
++            if held && PILL_MOVING.with(|m| m.get()) {
++                // The window moves under the mouse, so its client coordinates mean nothing:
++                // the screen's do.
++                let (x, y) = cursor_pos();
++                return pill(PillEvent::MoveTo { x, y });
++            }
+@@ -370 +390,10 @@ extern "system" fn pill_input_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
+-                    push_event(UiEvent::Pill(PillEvent::DragStart));
++                    if PILL_MOVABLE.with(|m| m.get()) {
++                        PILL_MOVING.with(|m| m.set(true));
++                        // From where the press landed, not where it has got to.
++                        let (cx, cy) = cursor_pos();
++                        let (dx, dy) = (x_of(lp) - x, y_of(lp) - y);
++                        push_event(UiEvent::Pill(PillEvent::MoveStart { x: cx - dx, y: cy - dy }));
++                        push_event(UiEvent::Pill(PillEvent::MoveTo { x: cx, y: cy }));
++                    } else {
++                        push_event(UiEvent::Pill(PillEvent::DragStart));
++                    }
+@@ -574,0 +604,12 @@ fn create(class: PCWSTR, ex: WINDOW_EX_STYLE, r: RectPx) -> Result<HWND> {
++pub fn set_pill_movable(movable: bool) {
++    PILL_MOVABLE.with(|m| m.set(movable));
++}
++
++fn cursor_pos() -> (i32, i32) {
++    let mut p = windows::Win32::Foundation::POINT::default();
++    unsafe {
++        let _ = windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut p);
++    }
++    (p.x, p.y)
++}
++
+@@ -601,2 +642,4 @@ pub struct PillWindow {
+-    bar: HWND,
+-    lane: RectPx,
++    /// The taskbar it is a child of; None for a free pill (corner or floating): a topmost
++    /// window of its own.
++    bar: Option<HWND>,
++    lane: std::cell::Cell<RectPx>,
+@@ -614,2 +657,4 @@ impl PillWindow {
+-    pub fn create(g: &Gfx, bar: HWND, lane: RectPx, frame_w: i32) -> Result<Self> {
+-        let ex = WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
++    pub fn create(g: &Gfx, bar: Option<HWND>, lane: RectPx, frame_w: i32) -> Result<Self> {
++        // A free pill is a window of its own, above everything (as the card is).
++        let top = if bar.is_none() { WS_EX_TOPMOST } else { WINDOW_EX_STYLE(0) };
++        let ex = WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | top;
+@@ -618 +663,3 @@ impl PillWindow {
+-        taskbar::embed(hwnd, bar, lane)?;
++        if let Some(bar) = bar {
++            taskbar::embed(hwnd, bar, lane)?;
++        }
+@@ -624,2 +671,4 @@ impl PillWindow {
+-        let input = create(PILL_INPUT_CLASS, WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, lane)?;
+-        taskbar::embed(input, bar, lane)?;
++        let input = create(PILL_INPUT_CLASS, WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | top, lane)?;
++        if let Some(bar) = bar {
++            taskbar::embed(input, bar, lane)?;
++        }
+@@ -633,0 +683 @@ impl PillWindow {
++        let lane = std::cell::Cell::new(lane);
+@@ -642 +692,4 @@ impl PillWindow {
+-        let x = (pill.x + pill.w / 2 - frame_w / 2 - self.lane.x) as f32;
++        let lane = self.lane.get();
++        // A free pill's lane follows it up and down the screen; the pill glides along it.
++        let lane = if self.bar.is_none() { RectPx { y: pill.y, ..lane } } else { lane };
++        let x = (pill.x + pill.w / 2 - frame_w / 2 - lane.x) as f32;
+@@ -654,3 +707,15 @@ impl PillWindow {
+-        taskbar::place(self.input, self.bar, pill)?;
+-        set_hit_region(self.input, pill.w, pill.h, radius_px);
+-        taskbar::place(self.hwnd, self.bar, self.lane)?;
++        match self.bar {
++            Some(bar) => {
++                taskbar::place(self.input, bar, pill)?;
++                set_hit_region(self.input, pill.w, pill.h, radius_px);
++                taskbar::place(self.hwnd, bar, lane)?;
++            }
++            None => unsafe {
++                // Both stay topmost; the composition window is click-through, so the input
++                // window takes the mouse wherever they stand in the stack.
++                SetWindowPos(self.input, Some(HWND_TOPMOST), pill.x, pill.y, pill.w, pill.h, SWP_NOACTIVATE)?;
++                set_hit_region(self.input, pill.w, pill.h, radius_px);
++                SetWindowPos(self.hwnd, Some(HWND_TOPMOST), lane.x, lane.y, lane.w, lane.h, SWP_NOACTIVATE)?;
++            },
++        }
++        self.lane.set(lane);
+diff --git a/src/render/layout.rs b/src/render/layout.rs
+index e2a3da3..61901ab 100644
+--- a/src/render/layout.rs
++++ b/src/render/layout.rs
+@@ -3 +3 @@
+-use crate::settings::PillAnchor;
++use crate::settings::{PillAnchor, PillCorner, PillMode};
+@@ -56,0 +57,3 @@ pub struct TaskbarInfo {
++    /// The cards open below the pill, not above it: a free pill (corner or floating) in the
++    /// upper half of its screen. Always false for a real taskbar.
++    pub down: bool,
+@@ -78,0 +82,44 @@ pub fn pill_rect(bar: &TaskbarInfo, anchor: PillAnchor, w_dip: f32, h_dip: f32,
++/// A free pill's rect (corner or floating mode), in screen pixels, `w_dip` wide, kept inside
++/// `work` (the screen's work area). A corner keeps 12 DIP from both edges, growing away from
++/// them; a floating pill sits `fx` / `fy` thousandths of the way across the free travel.
++pub fn free_rect(work: RectPx, mode: PillMode, corner: PillCorner, fx: i32, fy: i32, w_dip: f32, h_dip: f32, s: &Scale) -> RectPx {
++    let w = s.even_px(w_dip) as i32;
++    let h = s.px(h_dip) as i32;
++    let margin = s.px(12.0) as i32;
++    let (left, top) = (work.x + margin, work.y + margin);
++    let (right, bottom) = (work.right() - margin - w, work.bottom() - margin - h);
++    let (x, y) = match mode {
++        PillMode::Corner => match corner {
++            PillCorner::TopLeft => (left, top),
++            PillCorner::TopRight => (right, top),
++            PillCorner::BottomLeft => (left, bottom),
++            PillCorner::BottomRight => (right, bottom),
++        },
++        _ => (left + ((right - left).max(0) as i64 * fx.clamp(0, 1000) as i64 / 1000) as i32, top + ((bottom - top).max(0) as i64 * fy.clamp(0, 1000) as i64 / 1000) as i32),
++    };
++    RectPx { x: x.clamp(work.x, (work.right() - w).max(work.x)), y: y.clamp(work.y, (work.bottom() - h).max(work.y)), w, h }
++}
++
++/// The inverse of a floating pill's place: where the pill's top-left (`x`, `y`, screen pixels)
++/// is, in thousandths of the free travel inside `work` for a `w` x `h` pill.
++pub fn float_permille(work: RectPx, x: i32, y: i32, w: i32, h: i32, s: &Scale) -> (i32, i32) {
++    let margin = s.px(12.0) as i32;
++    let (left, top) = (work.x + margin, work.y + margin);
++    let (right, bottom) = (work.right() - margin - w, work.bottom() - margin - h);
++    let frac = |v: i32, lo: i32, hi: i32| if hi <= lo { 0 } else { ((v - lo) as i64 * 1000 / (hi - lo) as i64).clamp(0, 1000) as i32 };
++    (frac(x, left, right), frac(y, top, bottom))
++}
++
++/// The strip of screen a free pill occupies as a taskbar stand-in: as wide as `work`, as tall
++/// as the pill, so the pill's rect is whatever [`free_rect`] says and cards go to its side
++/// with room (`down` in the upper half).
++pub fn free_bar(work: RectPx, pill: RectPx) -> TaskbarInfo {
++    TaskbarInfo {
++        rect: RectPx { x: work.x, y: pill.y, w: work.w, h: pill.h },
++        align: TaskbarAlign::Left,
++        widgets: false,
++        bottom: true,
++        down: pill.y + pill.h / 2 < work.y + work.h / 2,
++    }
++}
++
+@@ -123 +170,2 @@ pub fn card_rect(bar: &TaskbarInfo, center_x: i32, w_dip: f32, h_dip: f32, gap_d
+-    let bottom = bar.rect.y - s.px(gap_dip) as i32;
++    // Below a pill in the upper half of the screen, else above it.
++    let top = if bar.down { bar.rect.bottom() + s.px(gap_dip) as i32 } else { bar.rect.y - s.px(gap_dip) as i32 - h };
+@@ -128 +176 @@ pub fn card_rect(bar: &TaskbarInfo, center_x: i32, w_dip: f32, h_dip: f32, gap_d
+-    RectPx { x, y: bottom - h, w, h }
++    RectPx { x, y: top, w, h }
+@@ -149 +197 @@ mod tests {
+-        TaskbarInfo { rect: RectPx { x: 0, y: 1030, w: 1920, h: 50 }, align, widgets, bottom: true }
++        TaskbarInfo { rect: RectPx { x: 0, y: 1030, w: 1920, h: 50 }, align, widgets, bottom: true, down: false }
+@@ -375,0 +424,45 @@ mod tests {
++
++    fn work() -> RectPx {
++        RectPx { x: 0, y: 0, w: 1920, h: 1030 }
++    }
++
++    #[test]
++    fn a_corner_pill_keeps_twelve_pixels_from_both_edges() {
++        let s = Scale(1.0);
++        let r = |c| free_rect(work(), PillMode::Corner, c, 0, 0, 176.0, 32.0, &s);
++        assert_eq!(r(PillCorner::TopLeft), RectPx { x: 12, y: 12, w: 176, h: 32 });
++        assert_eq!(r(PillCorner::TopRight), RectPx { x: 1920 - 12 - 176, y: 12, w: 176, h: 32 });
++        assert_eq!(r(PillCorner::BottomLeft), RectPx { x: 12, y: 1030 - 12 - 32, w: 176, h: 32 });
++        assert_eq!(r(PillCorner::BottomRight), RectPx { x: 1920 - 12 - 176, y: 1030 - 12 - 32, w: 176, h: 32 });
++    }
++
++    #[test]
++    fn a_floating_pill_stays_on_the_work_area_and_remembers_its_place() {
++        let s = Scale(1.0);
++        let at = |fx, fy| free_rect(work(), PillMode::Floating, PillCorner::TopLeft, fx, fy, 176.0, 32.0, &s);
++        assert_eq!((at(0, 0).x, at(0, 0).y), (12, 12));
++        assert_eq!((at(1000, 1000).x, at(1000, 1000).y), (1920 - 12 - 176, 1030 - 12 - 32));
++        let r = at(500, 250);
++        // Dropped where it is, the place read back is the place it came from.
++        let (fx, fy) = float_permille(work(), r.x, r.y, r.w, r.h, &s);
++        assert!((fx - 500).abs() <= 1 && (fy - 250).abs() <= 1, "{fx} {fy}");
++        // Dragged far off the screen: it ends at the edge.
++        assert_eq!(float_permille(work(), -5000, 9000, 176, 32, &s), (0, 1000));
++        // A pill wider than the room doesn't make the numbers go wrong.
++        assert_eq!(free_rect(RectPx { x: 0, y: 0, w: 100, h: 100 }, PillMode::Floating, PillCorner::TopLeft, 700, 700, 176.0, 32.0, &s).x, 0);
++    }
++
++    #[test]
++    fn cards_open_below_a_pill_in_the_upper_half_and_above_one_in_the_lower() {
++        let s = Scale(1.0);
++        let top = free_rect(work(), PillMode::Corner, PillCorner::TopLeft, 0, 0, 176.0, 32.0, &s);
++        let low = free_rect(work(), PillMode::Corner, PillCorner::BottomLeft, 0, 0, 176.0, 32.0, &s);
++        let (bt, bl) = (free_bar(work(), top), free_bar(work(), low));
++        assert!(bt.down && !bl.down);
++        let below = card_rect(&bt, top.x + top.w / 2, 300.0, 200.0, 8.0, &s);
++        assert_eq!(below.y, top.bottom() + 8, "8 DIP under the pill");
++        let above = card_rect(&bl, low.x + low.w / 2, 300.0, 200.0, 8.0, &s);
++        assert_eq!(above.bottom(), low.y - 8, "8 DIP over the pill");
++        // The card never leaves the screen's side.
++        assert!(below.x >= 0 && above.x >= 0);
++    }
+diff --git a/src/settings.rs b/src/settings.rs
+index a7e3eda..e189675 100644
+--- a/src/settings.rs
++++ b/src/settings.rs
+@@ -61,0 +62,22 @@ pub enum PillAnchor {
++/// Where the pill lives: in the taskbar (the default), fixed in a corner of the screen's work
++/// area, or floating where the user drags it (its place is `float_x` / `float_y`).
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(rename_all = "snake_case")]
++pub enum PillMode {
++    #[default]
++    Taskbar,
++    Corner,
++    Floating,
++}
++
++/// The corner `PillMode::Corner` pins the pill to.
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(rename_all = "snake_case")]
++pub enum PillCorner {
++    TopLeft,
++    TopRight,
++    BottomLeft,
++    #[default]
++    BottomRight,
++}
++
+@@ -172,0 +195,7 @@ pub struct Settings {
++    /// Taskbar, a fixed corner, or floating (dragged anywhere on its screen).
++    pub pill_mode: PillMode,
++    pub pill_corner: PillCorner,
++    /// A floating pill's place, in thousandths of the free travel across (`x`) and down (`y`)
++    /// the screen's work area: 0 is the left / top edge, 1000 the right / bottom one.
++    pub float_x: i32,
++    pub float_y: i32,
+@@ -347,0 +377,4 @@ impl Default for Settings {
++            pill_mode: PillMode::Taskbar,
++            pill_corner: PillCorner::BottomRight,
++            float_x: 500,
++            float_y: 900,
+@@ -453,0 +487,2 @@ impl Settings {
++        self.float_x = self.float_x.clamp(0, 1000);
++        self.float_y = self.float_y.clamp(0, 1000);
+@@ -608,0 +644,8 @@ pub fn with_buds_pc_action(disk: Option<Settings>, running: &Settings, action: B
++/// Where the floating pill was dropped, kept over the file's settings.
++pub fn with_float_pos(disk: Option<Settings>, running: &Settings, x: i32, y: i32) -> Settings {
++    let mut s = disk.unwrap_or_else(|| running.clone());
++    s.float_x = x;
++    s.float_y = y;
++    s.sanitized()
++}
++
+@@ -670,0 +714,14 @@ mod tests {
++    #[test]
++    fn the_pill_lives_in_the_taskbar_until_told_otherwise() {
++        let s = Settings::default();
++        assert_eq!((s.pill_mode, s.pill_corner), (PillMode::Taskbar, PillCorner::BottomRight));
++        // A settings file from before the modes: the taskbar.
++        assert_eq!(parse(r#"{"pill_anchor": "left"}"#).pill_mode, PillMode::Taskbar);
++        assert_eq!(parse(r#"{"pill_mode": "corner", "pill_corner": "top_left"}"#).pill_corner, PillCorner::TopLeft);
++        assert_eq!(parse(r#"{"pill_mode": "floating", "float_x": 5000, "float_y": -4}"#).float_x, 1000);
++        assert_eq!(parse(r#"{"float_y": -4}"#).float_y, 0);
++        // The drop is kept over the file's other settings.
++        let kept = with_float_pos(None, &Settings::default(), 250, 40);
++        assert_eq!((kept.float_x, kept.float_y), (250, 40));
++    }
++
+diff --git a/ui/pages.slint b/ui/pages.slint
+index 1005a0d..5268f6c 100644
+--- a/ui/pages.slint
++++ b/ui/pages.slint
+@@ -273,0 +274,19 @@ export component AppearanceInspector inherits VerticalLayout {
++            label: @tr("Yerleşim");
++            note: Store.pill-mode == 2 ? @tr("Pili tutup istediğin yere sürükle") : Store.pill-mode == 1 ? @tr("Ekranın seçtiğin köşesinde sabit") : @tr("Görev çubuğunun içinde");
++            Select {
++                options: [@tr("Görev çubuğu"), @tr("Köşe"), @tr("Serbest")];
++                selected <=> Store.pill-mode;
++                box-width: 110px;
++                picked => { Ui.changed(); }
++            }
++        }
++        if Store.pill-mode == 1 : IRow {
++            label: @tr("Köşe");
++            Select {
++                options: [@tr("Sol üst"), @tr("Sağ üst"), @tr("Sol alt"), @tr("Sağ alt")];
++                selected <=> Store.pill-corner;
++                box-width: 110px;
++                picked => { Ui.changed(); }
++            }
++        }
++        if Store.pill-mode == 0 : IRow {
+@@ -283 +302 @@ export component AppearanceInspector inherits VerticalLayout {
+-        IRow {
++        if Store.pill-mode == 0 : IRow {
+diff --git a/ui/store.slint b/ui/store.slint
+index 0d0fe9c..eba4748 100644
+--- a/ui/store.slint
++++ b/ui/store.slint
+@@ -76,0 +77,4 @@ export global Store {
++    /// 0 Görev çubuğu, 1 Köşe (fixed), 2 Serbest (dragged).
++    in-out property <int> pill-mode: 0;
++    /// 0 Sol üst, 1 Sağ üst, 2 Sol alt, 3 Sağ alt.
++    in-out property <int> pill-corner: 3;

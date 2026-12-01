@@ -1,0 +1,26 @@
+name: Build Windows exe
+on:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply the free pill patch
+        shell: bash
+        run: |
+          git apply --unidiff-zero --ignore-whitespace --whitespace=nowarn free-pill.patch
+          git status --short
+      - name: Build
+        shell: pwsh
+        run: cargo build --profile quick --bin pebbly --bin pebbly-settings
+      - name: Check the translations and layout tests
+        shell: pwsh
+        continue-on-error: true
+        run: cargo test --lib --profile quick
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pebbly-windows
+          path: |
+            target/quick/pebbly.exe
+            target/quick/pebbly-settings.exe
